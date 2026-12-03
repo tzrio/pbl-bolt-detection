@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv*/
+*.egg-info/
+
+# Jupyter checkpoints
+.ipynb_checkpoints/
+
+# YOLO training outputs (too large for GitHub, stored on Drive)
+runs/
+
+# Dataset folder (teammate's separate repo, not ours to push)
+Dataset/
+
+# Large binary files
+*.pt
+*.onnx
+*.weights
+
+# OS
+.DS_Store
+Thumbs.db
