@@ -4,7 +4,7 @@
 **Role of this repo:** Data processing, model training, and evaluation (Rio / TzRIO)  
 **Dataset & annotations:** Collected and labeled by teammates (Ghifari, Erlangga, Anas)
 
-This repo contains everything needed to reproduce the training pipeline — from raw dataset validation to multi-model comparison and unseen-image testing. It does **not** contain the dataset images themselves (those are on Google Drive, see below).
+This repo contains the full training pipeline — from raw dataset validation to multi-model training, evaluation, and unseen-image testing. Dataset images and model weights are stored on Google Drive (too large for GitHub).
 
 ---
 
@@ -12,24 +12,26 @@ This repo contains everything needed to reproduce the training pipeline — from
 
 1. [Project Overview](#1-project-overview)
 2. [Version History](#2-version-history)
-3. [Workspace Structure](#3-workspace-structure)
-4. [Google Drive Structure](#4-google-drive-structure)
-5. [How to Run](#5-how-to-run)
-6. [Results](#6-results)
-7. [How to Read the Results](#7-how-to-read-the-results)
-8. [Known Limitations](#8-known-limitations)
-9. [Next Steps](#9-next-steps)
+3. [How Machine Learning Works Here](#3-how-machine-learning-works-here)
+4. [How the Data Flows](#4-how-the-data-flows)
+5. [Workspace Structure](#5-workspace-structure)
+6. [Google Drive Structure & What Each Output Means](#6-google-drive-structure--what-each-output-means)
+7. [How to Run](#7-how-to-run)
+8. [Results](#8-results)
+9. [How to Read the Results](#9-how-to-read-the-results)
+10. [Known Limitations](#10-known-limitations)
+11. [Next Steps](#11-next-steps)
 
 ---
 
 ## 1. Project Overview
 
-This project builds a computer vision model that detects bolt tightness on motorcycles from a photo. The original degree-based detection approach (from the POS report) was replaced with a simpler three-class gap indicator system:
+This project builds a computer vision model that detects bolt tightness on motorcycles from a photo. The original degree-based detection approach (from the POS report) was replaced with a three-class gap indicator system:
 
 | Class | Label | Meaning |
 |-------|-------|---------|
-| `tight` | baut rapat | Bolt is properly fastened |
-| `loose` | baut longgar | Bolt is visibly loose, needs attention |
+| `tight` | baut rapat | Bolt is properly fastened, gap is closed |
+| `loose` | baut longgar | Bolt is visibly loose, gap is open |
 | `slack` | baut lepas | Bolt is missing or completely detached |
 
 Three YOLO models were trained and compared: **YOLO11n**, **YOLO11s**, and **YOLOv8s**.
@@ -40,144 +42,258 @@ Three YOLO models were trained and compared: **YOLO11n**, **YOLO11s**, and **YOL
 
 | Version | Date | Dataset | Label errors | Key change |
 |---------|------|---------|-------------|------------|
-| **v1.0** | 2026-12-02 | `datasets/all` | 22/300 (7.33%) | Initial training run |
+| v1.0 | 2026-12-02 | `datasets/all` | 22/300 (7.33%) | Initial training run |
 | **v1.1** | 2026-12-05 | `datasets/all-v2` | 14/300 (4.67%) | Label cleanup + unseen-sample testing |
 
 ### What changed in v1.1
 
 Ghifari re-examined every label against rendered model outputs and corrected:
-- **WC (Wrong Class):** bolt labeled as the wrong class
-- **BGwC (Background with Class):** background region incorrectly labeled as a bolt
-- **BnC (Bolt no Class):** visible bolt with no label at all
 
-This brought the error rate from 7.33% → 4.67%. The remaining 14 errors are mostly in the `tight` class and kept as-is for now.
+| Error type | Meaning |
+|-----------|---------|
+| WC — Wrong Class | Bolt is labeled but assigned to the wrong class |
+| BGwC — Background with Class | A region with no bolt was incorrectly labeled |
+| BnC — Bolt no Class | A visible bolt had no label at all |
 
-Erlangga also contributed 100 raw unseen photos (never used in training) for visual testing.
+Error rate dropped from 7.33% → 4.67%. Remaining 14 errors are mostly in the `tight` class and kept as-is for now.
 
-For full analysis of v1.0 vs v1.1 differences, see [`docs/TRAINING_REPORT_v1.1.md`](docs/TRAINING_REPORT_v1.1.md).
+Erlangga also contributed 100 raw unseen photos (never used in training) for a generalization test.
+
+Full analysis: [`docs/TRAINING_REPORT_v1.1.md`](docs/TRAINING_REPORT_v1.1.md)
 
 ---
 
-## 3. Workspace Structure
+## 3. How Machine Learning Works Here
+
+This section explains the full ML pipeline from data to model, for anyone unfamiliar with the process.
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                        TRAINING PHASE                               │
+│                                                                     │
+│  Raw photos  →  Compress  →  Label  →  Split 80/20  →  Train YOLO  │
+│                                                                     │
+│  Input: 300 photos of motorcycle bolts                              │
+│  Labels: each photo has a .txt file marking where the bolt is       │
+│          and what class it is (tight/loose/slack)                   │
+│  Output: best.pt — a trained model file                             │
+└─────────────────────────────────────────────────────────────────────┘
+                              ↓
+┌─────────────────────────────────────────────────────────────────────┐
+│                       EVALUATION PHASE                              │
+│                                                                     │
+│  Val set (20%) → Run model → Compare predictions vs labels          │
+│                                                                     │
+│  Output: metrics (mAP50, Precision, Recall, Confusion Matrix)       │
+└─────────────────────────────────────────────────────────────────────┘
+                              ↓
+┌─────────────────────────────────────────────────────────────────────┐
+│                     UNSEEN TESTING PHASE                            │
+│                                                                     │
+│  New photos (never seen before) → Run model → Inspect predictions   │
+│                                                                     │
+│  Input: 100 raw photos from Erlangga (no labels, never in training) │
+│  Output: rendered photos with bounding boxes drawn by the model     │
+│          → these boxes are the model's own prediction, not labels   │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+### What is YOLO?
+
+YOLO (You Only Look Once) is an object detection model. It takes a photo as input and outputs:
+- **Where** the object is (a bounding box — the rectangle drawn on the photo)
+- **What** the object is (the class: tight / loose / slack)
+- **How confident** it is (a score from 0.0 to 1.0)
+
+We use a pretrained YOLO model (trained on COCO with 80 general classes) and **fine-tune** it on our bolt dataset. Fine-tuning means we replace the final detection head from 80 classes to 3 classes and continue training with our data, keeping the visual feature knowledge the model already learned.
+
+### Why three models?
+
+We trained YOLO11n, YOLO11s, and YOLOv8s to compare them under identical conditions (same split, same augmentation, same seed). Each has a different tradeoff:
+
+| Model | Params | Architecture | Strength |
+|-------|--------|-------------|---------|
+| YOLO11n | 2.6M | YOLO11 (C3k2+C2PSA) | Lightest, fastest inference |
+| YOLO11s | 9.4M | YOLO11 (C3k2+C2PSA) | More capacity, same family |
+| YOLOv8s | 11.2M | YOLOv8 (C2f) | Different architecture, high recall |
+
+---
+
+## 4. How the Data Flows
+
+This section shows exactly what happens to the data at each step.
+
+```
+Dataset/ws26deeplearning-esociety-screw-detection/
+│
+├── images/raw/                     ← Step 0: original photos (full resolution)
+│       ↓
+│   compress_images.py              ← Step 1: resize to 960×1280, JPEG 95%
+│       ↓
+├── images/compressed/              ← 300 compressed photos, ready for training
+│       ↓
+│   validate_dataset.py             ← Step 2: check every label has a matching photo
+│       ↓
+├── datasets/all-v2/labels/         ← 299 label files (1 image had no label — skipped)
+│   Each .txt file contains one line per bolt:
+│   [class_id]  [x_center]  [y_center]  [width]  [height]
+│   e.g.: 2 0.512 0.438 0.145 0.201   ← class 2 = tight
+│       ↓
+│   prepare_split() in notebook     ← Step 3: shuffle & split 80/20, seed=42
+│       ↓
+├── datasets/split_seed42/
+│   ├── images/train/  (240 images) ← model learns from these
+│   └── images/val/    (59 images)  ← model never trained on these, used for evaluation
+│       ↓
+│   YOLO model.train()              ← Step 4: training (100 epochs, ~11 min per model)
+│       ↓
+├── runs/<model>/bolt_final/
+│   └── weights/best.pt             ← trained model — checkpoint with best val mAP50
+│       ↓
+│   YOLO model.val()                ← Step 5: evaluate best.pt on val set
+│       ↓
+│   metrics: mAP50, P, R, confusion matrix (saved to runs/ folder)
+│       ↓
+│   render_predictions.py           ← Step 6: run best.pt on unseen-sample photos
+│       ↓
+└── images/unseen-rendered/         ← photos with bounding boxes drawn by the model
+    ├── loose/
+    ├── slack/
+    ├── tight/
+    └── multiple/
+```
+
+### What is a label file?
+
+Each `.txt` label file corresponds to one photo. Each line inside describes one bolt annotation:
+
+```
+2 0.512 0.438 0.145 0.201
+│    │       │       │      └── box height (as fraction of image height)
+│    │       │       └───────── box width (as fraction of image width)
+│    │       └───────────────── y center of the box (fraction)
+│    └───────────────────────── x center of the box (fraction)
+└────────────────────────────── class ID: 0=loose, 1=slack, 2=tight
+```
+
+All values are normalized (0.0–1.0 relative to image dimensions), which makes labels resolution-independent.
+
+### What is the train/val split?
+
+The 299 labeled images are shuffled randomly (seed=42, so it's always the same shuffle) and split:
+- **80% → train (240 images):** the model updates its weights using these
+- **20% → val (59 images):** the model never trains on these; they are used only to measure performance
+
+The same seed=42 is used in all versions so the split is identical across v1.0 and v1.1 — any difference in results comes purely from label quality, not from getting different val images.
+
+### What is unseen testing?
+
+After training, we take 100 completely new photos (from Erlangga) that were **never in the dataset at all** — no label, never seen during training or validation. We run the trained model on them and visually inspect the predictions.
+
+This is different from val evaluation: val has labels so we can measure accuracy. Unseen testing has no labels, so we just look at whether the model's bounding boxes make visual sense. It tests real-world generalization.
+
+---
+
+## 5. Workspace Structure
 
 ```
 Project Bolt/
 │
 ├── docs/
-│   ├── POS_Bolt Loosening Detection on Two-Wheeled vehicles POS Report.pdf
-│   │   └── Original project specification document
-│   ├── PROJECT_REPORT.md
-│   │   └── Full technical report for v1.0 (methods, config, results, analysis)
-│   └── TRAINING_REPORT_v1.1.md
-│       └── v1.1 report (label changes, v1.0 vs v1.1 comparison, unseen testing)
+│   ├── POS_...Report.pdf              ← original project specification
+│   ├── PROJECT_REPORT.md              ← full technical report for v1.0
+│   └── TRAINING_REPORT_v1.1.md        ← v1.1: label changes, comparison, unseen analysis
 │
 ├── scripts/
-│   ├── validate_dataset.py
-│   │   └── Checks every label has a matching image, reports class distribution
-│   ├── compress_images.py
-│   │   └── Resizes raw photos to 960×1280 JPEG 95% for training
-│   ├── compare_models.py
-│   │   └── Reads results.csv from each training run, prints comparison table
-│   └── render_predictions.py
-│       └── Runs inference and draws colored bounding boxes on images
+│   ├── validate_dataset.py            ← checks label-image pairs, reports class counts
+│   ├── compress_images.py             ← resizes raw photos to 960×1280 JPEG 95%
+│   ├── compare_models.py              ← reads results.csv, prints comparison table
+│   └── render_predictions.py          ← draws colored bounding boxes on images
 │
 ├── notebooks/
-│   ├── bolt_training.ipynb
-│   │   └── v1.0 — full training pipeline (validate → split → train → compare)
-│   ├── bolt_training_v1.1.ipynb
-│   │   └── v1.1 — same pipeline using all-v2 labels + Section 8 unseen testing
-│   └── unseen_testing_v1.1.ipynb
-│       └── Standalone unseen testing notebook — runs all 3 models on unseen-sample,
-│           generates side-by-side comparison grids and confidence distributions
+│   ├── bolt_training.ipynb            ← v1.0 Colab notebook
+│   └── bolt_training_v1.1.ipynb       ← v1.1 Colab notebook (all sections including
+│                                         unseen testing in Section 8)
 │
 ├── log/
-│   └── 2026-12-02 TzRIO.md
-│       └── Chronological work log (decisions, errors, outputs, timestamps)
+│   └── 2026-12-02 TzRIO.md            ← chronological work log
 │
 ├── requirements.txt
 ├── README.md
-└── Dataset/                    ← teammate's repo (do not modify)
-    └── ws26deeplearning-esociety-screw-detection/
-        ├── datasets/all/       ← v1.0 labels
-        ├── datasets/all-v2/    ← v1.1 labels (corrected)
-        └── images/
-            ├── raw/            ← original full-resolution photos
-            ├── compressed/     ← resized training images (960×1280)
-            └── unseen-sample/  ← 100 raw photos for testing (never used in training)
+└── Dataset/                           ← teammate's repo (do not modify)
 ```
 
 ---
 
-## 4. Google Drive Structure
+## 6. Google Drive Structure & What Each Output Means
 
-Training outputs and dataset images are stored on Google Drive in two separate folders (one per version). The repo does not contain images or model weights — those are too large for GitHub.
-
-### v1.0 — `MyDrive/PBL_Bolt_Detecion/`
-
-```
-PBL_Bolt_Detecion/
-├── datasets/
-│   ├── all/labels/              ← 299 YOLO label files (original annotations)
-│   └── split_seed42/            ← 80/20 train/val split (seed=42)
-│       ├── images/train/        ← 240 training images
-│       ├── images/val/          ← 59 validation images
-│       └── data.yaml            ← YOLO dataset config
-├── images/
-│   └── compressed/              ← 300 compressed images used for training
-├── runs/
-│   ├── yolo11n/bolt_final/      ← YOLO11n training outputs
-│   │   ├── weights/best.pt      ← best checkpoint (5.5 MB)
-│   │   ├── results.csv          ← per-epoch metrics (100 rows)
-│   │   ├── results.png          ← training curves (loss + mAP over epochs)
-│   │   └── confusion_matrix_normalized.png
-│   ├── yolo11s/bolt_final/      ← same structure, 19.2 MB weights
-│   ├── yolov8s/bolt_final/      ← same structure, 22.5 MB weights
-│   └── comparison_report.md     ← auto-generated model comparison table
-└── scripts/                     ← copy of this repo's scripts/
-```
+Training outputs are saved to Google Drive. Here is exactly what each file and folder contains and how to read it.
 
 ### v1.1 — `MyDrive/PBL_Bolt_Detection_v1.1/`
 
 ```
 PBL_Bolt_Detection_v1.1/
+│
 ├── datasets/
-│   ├── all-v2/labels/           ← 299 corrected label files (4.67% error rate)
-│   └── split_seed42/            ← same 80/20 split as v1.0 (seed=42, for fair comparison)
+│   ├── all-v2/
+│   │   └── labels/                    ← 299 YOLO .txt label files (corrected annotations)
+│   │
+│   └── split_seed42/
+│       ├── images/
+│       │   ├── train/                 ← 240 images the model trained on
+│       │   └── val/                   ← 59 images used for evaluation only
+│       └── data.yaml                  ← tells YOLO where the data is and what the classes are
+│
 ├── images/
-│   ├── compressed/              ← same 300 compressed images as v1.0
-│   ├── unseen-sample/           ← 100 raw unseen photos (from Erlangga), organized by class
-│   │   ├── loose/  (26 images)
-│   │   ├── slack/  (25 images)
-│   │   ├── tight/  (27 images)
-│   │   └── multiple/ (22 images — multiple bolts in one frame)
-│   ├── unseen-compressed/       ← unseen-sample after compression
-│   └── unseen-rendered/         ← predictions drawn on unseen images, one folder per model
-│       ├── yolo11n/
-│       ├── yolo11s/
-│       ├── yolov8s/
-│       ├── comparison_loose.png     ← side-by-side 3 models × 3 samples
-│       ├── comparison_slack.png
-│       ├── comparison_tight.png
-│       ├── comparison_multiple.png
-│       └── confidence_distribution.png  ← histogram of detection confidence per class
+│   ├── compressed/                    ← 300 training images at 960×1280 JPEG 95%
+│   ├── unseen-sample/                 ← 100 raw photos from Erlangga (never in training)
+│   │   ├── loose/   (26 photos)
+│   │   ├── slack/   (25 photos)
+│   │   ├── tight/   (27 photos)
+│   │   └── multiple/ (22 photos)      ← multiple bolts per frame, out-of-distribution
+│   ├── unseen-compressed/             ← unseen-sample after compression
+│   ├── unseen-rendered/               ← unseen photos with model predictions drawn on them
+│   │   ├── loose/                     ← each .jpg here is an unseen photo + colored boxes
+│   │   ├── slack/                     │   drawn by the model (NOT manual labels)
+│   │   ├── tight/                     │   🔴 red = loose · 🟡 orange = slack · 🟢 green = tight
+│   │   └── multiple/                  │
+│   └── unseen-previews/               ← grid images: 3 sample photos per class side by side
+│       ├── preview_loose.png              saved automatically when Section 8 runs
+│       ├── preview_slack.png
+│       ├── preview_tight.png
+│       └── preview_multiple.png
+│
 ├── runs/
-│   ├── yolo11n/bolt_final/      ← YOLO11n v1.1 weights + metrics
-│   ├── yolo11s/bolt_final/      ← YOLO11s v1.1 weights + metrics
-│   ├── yolov8s/bolt_final/      ← YOLOv8s v1.1 weights + metrics
-│   └── comparison_report.md
-└── scripts/
+│   ├── yolo11n/bolt_final/            ─┐
+│   ├── yolo11s/bolt_final/             ├── one folder per model, same structure inside
+│   └── yolov8s/bolt_final/            ─┘
+│       │
+│       ├── weights/
+│       │   ├── best.pt                ← the trained model (best val mAP50 checkpoint)
+│       │   └── last.pt                ← checkpoint from final epoch (usually not used)
+│       │
+│       ├── results.csv                ← per-epoch metrics table (100 rows)
+│       │   columns: epoch, train loss, val loss, precision, recall, mAP50, mAP50-95
+│       │
+│       ├── results.png                ← training curves chart (10 subplots)
+│       │   shows how loss and metrics changed over 100 epochs
+│       │
+│       ├── confusion_matrix_normalized.png  ← shows error patterns per class
+│       │
+│       ├── labels.jpg                 ← distribution of bounding box sizes and positions
+│       │   useful to see if annotations are consistent
+│       │
+│       ├── PR_curve.png               ← precision-recall tradeoff curve
+│       └── F1_curve.png               ← F1 score vs confidence threshold
+│
+└── scripts/                           ← copy of this repo's scripts/ folder
 ```
 
 ---
 
-## 5. How to Run
+## 7. How to Run
 
-### Prerequisites
-- Google account with Google Drive
-- Google Colab (free tier is enough, select T4 GPU)
-- This repo cloned or downloaded locally
-
-### Step 1 — Validate dataset (local)
+### Step 1 — Validate dataset (local, optional but recommended)
 
 ```powershell
 cd "e:\Rio\College\Semester 5\PBL\Project Bolt"
@@ -195,36 +311,46 @@ Result: OK
 
 ### Step 2 — Upload to Google Drive
 
-Create folder `PBL_Bolt_Detection_v1.1` in your Drive and upload:
+Create folder `PBL_Bolt_Detection_v1.1` and upload:
 
-| Local path | Drive destination |
-|-----------|------------------|
-| `Dataset/.../datasets/all-v2/` | `datasets/all-v2/` |
-| `Dataset/.../images/compressed/` | `images/compressed/` |
-| `Dataset/.../images/unseen-sample/` | `images/unseen-sample/` |
-| `scripts/` (this repo) | `scripts/` |
+| What | From (local) | To (Drive) |
+|------|-------------|------------|
+| Corrected labels | `Dataset/.../datasets/all-v2/` | `datasets/all-v2/` |
+| Training images | `Dataset/.../images/compressed/` | `images/compressed/` |
+| Unseen photos | `Dataset/.../images/unseen-sample/` | `images/unseen-sample/` |
+| Scripts | `scripts/` (this repo) | `scripts/` |
 
-### Step 3 — Run training
+### Step 3 — Open notebook in Colab
 
 1. Upload `notebooks/bolt_training_v1.1.ipynb` to Google Colab
 2. Set runtime: **Runtime → Change runtime type → T4 GPU**
-3. Run cells top-to-bottom
-4. Training finishes in ~33 minutes (3 models × ~11 min each)
-5. Resume after disconnect: run Section 1 → Section 7, then continue
+3. Run all cells top-to-bottom
 
-### Step 4 — Run unseen testing
+**What each section does:**
 
-After training (or in a new session with existing weights):
+| Section | What it does | Output |
+|---------|-------------|--------|
+| 1 — Setup | Mounts Drive, checks paths, installs ultralytics | Confirms all paths exist |
+| 2 — Validate | Runs `validate_dataset.py` | Confirms 299 matched pairs |
+| 3 — Split | Shuffles and splits dataset 80/20 (seed=42) | `datasets/split_seed42/` |
+| 4 — Train Config | Defines shared training settings | Printed config |
+| 5 — Training | Trains YOLO11n, YOLO11s, YOLOv8s sequentially | `runs/*/bolt_final/weights/best.pt` |
+| 6 — Compare | Reads results.csv, prints comparison table | `runs/comparison_report.md` |
+| 7 — Resume | Restores variables in a new session | No new files |
+| 8 — Unseen Testing | Compresses + renders unseen photos, saves previews | `images/unseen-rendered/` + `images/unseen-previews/` |
 
-1. Upload `notebooks/unseen_testing_v1.1.ipynb` to Google Colab
-2. Run all cells — this compresses unseen images, runs all 3 models, and generates comparison grids
-3. **Download the notebook after running** (File → Download → Download .ipynb) to save outputs permanently
+### Step 4 — Resume in a new Colab session
+
+If Colab disconnects after training is done, do not retrain. Instead:
+1. Run Section 1 (Setup)
+2. Run Section 7 (Resume) — this restores all path variables
+3. Continue from any section you need
 
 ---
 
-## 6. Results
+## 8. Results
 
-### v1.1 Final Results
+### v1.1
 
 | Model | mAP50 | mAP50-95 | Precision | Recall | Weights |
 |-------|-------|----------|-----------|--------|---------|
@@ -232,7 +358,7 @@ After training (or in a new session with existing weights):
 | YOLO11s | 0.926 | 0.656 | 0.868 | 0.927 | 19.2 MB |
 | **YOLOv8s** | **0.933** | **0.649** | **0.913** | **0.934** | **22.5 MB** |
 
-**Per-class breakdown (YOLOv8s v1.1):**
+**YOLOv8s per-class:**
 
 | Class | Precision | Recall | mAP50 | mAP50-95 |
 |-------|-----------|--------|-------|----------|
@@ -250,81 +376,84 @@ After training (or in a new session with existing weights):
 
 ---
 
-## 7. How to Read the Results
+## 9. How to Read the Results
 
-### Metrics explained
+### Metrics
 
-**Precision** — Of all detections the model made, how many were correct?  
-→ High precision = few false alarms.
+**Precision** — Of all detections the model made, what fraction were correct?  
+High precision = few false alarms. The model doesn't report a loose bolt when it isn't.
 
-**Recall** — Of all actual bolts in the images, how many did the model find?  
-→ High recall = few misses. For safety applications, this matters more than precision.
+**Recall** — Of all actual bolts in the images, what fraction did the model find?  
+High recall = few misses. For safety applications this matters more than precision — missing a loose bolt is worse than a false alarm.
 
-**mAP50** — Mean Average Precision at IoU 0.5. A detection counts as correct if the predicted bounding box overlaps the ground truth by at least 50%. This is the main metric for comparing models.
+**mAP50** — Mean Average Precision at IoU ≥ 0.5. A detection counts as correct if the predicted box overlaps the ground truth box by at least 50%. This is the standard YOLO comparison metric.
 
-**mAP50-95** — Same as mAP50 but averaged across stricter overlap thresholds (50% to 95%). This measures how precisely the box is placed, not just whether the bolt was found.
+**mAP50-95** — Same as mAP50 but averaged across overlap thresholds from 50% to 95%. This measures how precisely the box is placed, not just whether the bolt was found.
 
 ### Training curves (`results.png`)
 
-Each run folder contains a `results.png` with 10 subplots:
+The chart has 10 subplots. Here is what each one means:
 
-| Plot | What it shows |
-|------|--------------|
-| `train/box_loss` | Bounding box regression loss during training — should decrease |
-| `train/cls_loss` | Classification loss during training — should decrease |
-| `train/dfl_loss` | Distribution focal loss — should decrease |
-| `val/box_loss` | Box loss on validation set — should decrease and track train loss |
-| `val/cls_loss` | Classification loss on validation — same |
-| `metrics/precision(B)` | Precision over epochs — should increase and stabilize |
-| `metrics/recall(B)` | Recall over epochs — should increase and stabilize |
-| `metrics/mAP50(B)` | mAP50 over epochs — the main convergence indicator |
-| `metrics/mAP50-95(B)` | mAP50-95 over epochs |
+| Subplot | Good sign |
+|---------|-----------|
+| `train/box_loss` | Goes down steadily |
+| `train/cls_loss` | Goes down steadily |
+| `train/dfl_loss` | Goes down steadily |
+| `val/box_loss` | Goes down and tracks train loss (not much higher) |
+| `val/cls_loss` | Same |
+| `metrics/precision` | Goes up and stabilizes |
+| `metrics/recall` | Goes up and stabilizes |
+| `metrics/mAP50` | Goes up — this is the main convergence indicator |
+| `metrics/mAP50-95` | Goes up |
 
-A healthy training run shows all loss curves going down and all metric curves going up, with val and train curves tracking each other without a large gap (which would indicate overfitting).
+If val loss is much higher than train loss, the model is overfitting (memorizing training data instead of learning general features).
 
 ### Confusion matrix (`confusion_matrix_normalized.png`)
 
-The confusion matrix is a grid where:
-- **Rows** = actual class (what the bolt really is)
-- **Columns** = predicted class (what the model said)
-- **Values** = normalized proportion (0.0–1.0) per row
+Rows = actual class · Columns = predicted class · Values = proportion (0.0–1.0)
 
 ```
-Example:
-              Predicted →
+                  Predicted
               loose   slack   tight   background
-Actual loose [ 0.95    0.02    0.03     0.00 ]
-       slack [ 0.01    0.97    0.00     0.02 ]
-       tight [ 0.05    0.02    0.88     0.05 ]
+Actual loose [ 0.95    0.02    0.03     0.00 ]  → 95% of loose bolts correctly identified
+       slack [ 0.01    0.97    0.00     0.02 ]  → 97% of slack bolts correctly identified
+       tight [ 0.05    0.02    0.88     0.05 ]  → 88% correct, 5% confused with loose
 ```
 
 - **Diagonal** = correct predictions. Want these close to 1.0.
-- **Off-diagonal** = errors. `tight → loose` means a tight bolt was predicted as loose.
-- **background column** = model missed the bolt entirely.
+- **Off-diagonal** = errors. `tight → loose` row means tight bolt was called loose.
+- **background column** = model missed the bolt completely (false negative).
 
-The most dangerous error in this project is `loose → background` (a loose bolt not detected at all), or `loose → tight` (a loose bolt called tight). Watch the `tight` row — it consistently has the most errors across all versions.
+The most dangerous error in this project is `loose → background` (a loose bolt not detected) or `loose → tight` (a loose bolt called tight). The `tight` row consistently shows the most errors across all versions.
 
-### Unseen-sample results
+### Unseen-rendered photos
 
-The comparison grids (`comparison_loose.png`, etc.) show the **same image** predicted by all three models side by side. This lets you see directly where models agree or disagree on new data.
+The images in `unseen-rendered/` are the original unseen photos with colored boxes drawn on them **by the model**. These are predictions, not labels — there are no ground truth labels for these photos.
 
-The confidence distribution chart shows how certain the model was for each class. A spike near 1.0 means the model detects bolts confidently. A spread or empty histogram means the model is uncertain or misses detections.
+Color guide:
+- 🔴 **Red box** = model predicts `loose`
+- 🟡 **Orange box** = model predicts `slack`
+- 🟢 **Green box** = model predicts `tight`
 
----
+A number next to each box (e.g., `0.87`) is the confidence score — how certain the model is. Above 0.25 means the model is confident enough to report a detection.
 
-## 8. Known Limitations
-
-- **`tight` is consistently the weakest class** (mAP50 ~0.81–0.94). Tight and loose bolts look almost identical in photos — the only difference is the gap width, which can be just a few pixels at 640px resolution.
-- **Multi-bolt images are not supported.** The model was trained on single-bolt crops. The `multiple` subfolder in unseen-sample shows this clearly — detections are inconsistent.
-- **14 label errors remain** in `all-v2`, mostly in `tight`. These will affect the model's ability to distinguish tight from loose in edge cases.
-- **Val set is small (59 images).** With this few images, a single hard image can shift mAP by ~2%. All results should be read with ±2% uncertainty.
+The preview grids in `unseen-previews/` show 3 sample images per class side by side, saved as PNG for easy sharing.
 
 ---
 
-## 9. Next Steps
+## 10. Known Limitations
+
+- **`tight` is consistently the weakest class** (mAP50 ~0.81–0.94). Tight and loose bolts look almost identical — the only difference is gap width, which can be just a few pixels at 640px resolution.
+- **Multi-bolt images not supported.** The model was trained on single-bolt images only. The `multiple` folder in unseen-sample shows inconsistent results because this scenario was never in training.
+- **14 label errors remain** in `all-v2`, mostly in `tight`. These affect the model's ability to distinguish tight from loose in edge cases.
+- **Small val set (59 images).** Results carry ±2% uncertainty — a few hard images can shift mAP noticeably.
+
+---
+
+## 11. Next Steps
 
 - Fix remaining 14 label errors in `all-v2`, prioritize `tight` images
-- Collect dedicated multi-bolt training images to handle real-world frames
-- Expand dataset via Roboflow auto-labeling (target: 500+ images for a proper test set)
-- Experiment with `imgsz=1280` to give the model more pixel detail on small gaps
+- Collect dedicated multi-bolt training images
+- Expand dataset via Roboflow auto-labeling (target: 500+ images)
+- Experiment with `imgsz=1280` for better `tight` detection
 - Add a formal test set once dataset exceeds ~500 images
