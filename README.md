@@ -2,7 +2,7 @@
 
 **Project:** PBL2 E-Society Team 3  
 **Role of this repo:** Data processing, model training, and evaluation (Rio / TzRIO)  
-**Dataset & annotations:** Collected and labeled by teammates (Ghifari, Erlangga, Anas)
+**Dataset & annotations:** Collected and labeled by teammates (Ghifari, Erlangga, Anas) — repo: [ws26deeplearning-esociety-screw-detection](https://github.com/2oog/ws26deeplearning-esociety-screw-detection)
 
 This repo contains the full training pipeline — from raw dataset validation to multi-model training, evaluation, and unseen-image testing. Dataset images and model weights are stored on Google Drive (too large for GitHub).
 
@@ -221,6 +221,7 @@ Project Bolt/
 ├── requirements.txt
 ├── README.md
 └── Dataset/                           ← teammate's repo (do not modify)
+                                           https://github.com/2oog/ws26deeplearning-esociety-screw-detection
 ```
 
 ---
